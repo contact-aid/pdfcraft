@@ -523,7 +523,9 @@ pub(super) fn organize_grid(
             ui.painter().rect_filled(area, CornerRadius::ZERO, t.accent.gamma_multiply(0.15));
             ui.painter().rect_stroke(area, CornerRadius::ZERO, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
         }
-        if editable && !middle_gesture && view.org_drag.is_none() && marquee.is_none() {
+        // A press in a gap is also a potential marquee. Keep the plus
+        // clickable until the pointer actually crosses the drag threshold.
+        if editable && !middle_gesture && view.org_drag.is_none() && selection_box.is_none() {
             let mid = |r: &Rect| r.top() + 16.0 + (cell.y - 88.0) / 2.0;
             for (i, c) in &cells {
                 let label = info
