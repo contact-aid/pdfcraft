@@ -487,7 +487,7 @@ fn app_creator<'a>(
             }
             app.motion.source = Some(motion::source());
         }
-        app.set_startup_update_check(!std::env::current_exe().ok().is_some_and(|p| p.file_name().is_some_and(|n| n == "PdfCraftAtelier11")));
+        app.set_startup_update_check(!std::env::current_exe().ok().is_some_and(|p| p.file_name().is_some_and(|n| n == "PdfCraftAtelier12")));
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));

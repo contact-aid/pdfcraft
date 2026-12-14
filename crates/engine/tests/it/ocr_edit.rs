@@ -847,3 +847,70 @@ fn replacing_a_word_with_sampled_letters_keeps_searchable_text_and_scan_colours(
     assert!(near(px[56 * 8 + 9], [90, 40, 15]), "{:?}", px[56 * 8 + 9]);
     assert!(near(px[56 * 8 + 45], [15, 25, 80]));
 }
+
+#[test]
+fn atelier_multiline_scan_survives_move_undo_reopen_and_retyping() {
+    use pdfcraft_engine::{ObjectKind, ObjectTarget};
+    for draft in [
+        "John\nSmith Example",
+        "John\n\nSmith Example",
+        "John   Smith  Example",
+        "John\n    Smith   test",
+        "John\nUne nouvelle ligne assez longue",
+        "John\nSmith\nExample",
+        "  Jean  été",
+        "John\r\nSmith",
+        "John  Smith Example",
+        "John Smith\nExample",
+        "John\nSmith   Example",
+        "Hélène\nÉté à Noël",
+        "John\n\n\nEx",
+        "A\nB",
+        "Rue\n35 512",
+        "John\n   \nSmith",
+    ] {
+        let (mut s, id) = uneven_phrase();
+        let wanted = draft.replace("\r\n", "\n").replace("\n   \n", "\n\n");
+        let check = |s: &Session, id, expected: &str| {
+            let b = s.get(id).unwrap().text_blocks(0);
+            let rows = b.iter().map(|b| b.editor_text.as_str()).collect::<Vec<_>>();
+            assert_eq!(rows, [expected], "{draft:?}");
+            b[0].rect
+        };
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: draft.into(), style: Default::default() }).unwrap();
+        let first = check(&s, id, &wanted);
+        for offset in [[12., 0.], [-5., -4.], [1., 2.]] {
+            let before = check(&s, id, &wanted);
+            s.apply(id, Edit::MoveObjects { page: 0, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: 0 }], offset }).unwrap();
+            let after = check(&s, id, &wanted);
+            for k in 0..4 {
+                assert!((after[k] - before[k] - offset[k % 2]).abs() < 0.1, "{draft:?} {before:?} => {after:?}");
+            }
+            s.undo(id).unwrap();
+            assert_eq!(check(&s, id, &wanted), before);
+            s.redo(id).unwrap();
+            assert_eq!(check(&s, id, &wanted), after);
+        }
+        let bytes = s.get(id).unwrap().bytes.clone();
+        let mut next = Session::new();
+        let id = next.open("edited.pdf", None, bytes, None).unwrap();
+        let last = check(&next, id, &wanted);
+        assert!((last[0] - first[0] - 8.).abs() < 0.1);
+        let more = format!("{wanted} X");
+        next.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: more.clone(), style: Default::default() }).unwrap();
+        let edited = if draft == "John\nUne nouvelle ligne assez longue" {
+            // Moving right leaves too little room for X on the 200 pt page.
+            // That automatic wrap must rejoin, unlike the typed newline.
+            let blocks = next.get(id).unwrap().text_blocks(0);
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].editor_text, format!("{wanted}\nX"));
+            assert_eq!(blocks[0].reflow_text, more);
+            blocks[0].rect
+        } else {
+            check(&next, id, &more)
+        };
+        assert!((edited[3] - last[3]).abs() < 1., "{draft:?} {last:?} => {edited:?}");
+        let extra_height = if draft == "John\nUne nouvelle ligne assez longue" { 11.0 * 1.5 } else { 0.0 };
+        assert!((edited[1] + extra_height - last[1]).abs() < 1., "{draft:?} {last:?} => {edited:?}");
+    }
+}

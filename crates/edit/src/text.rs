@@ -110,6 +110,7 @@ pub struct TextLine {
     origin: Origin,
     /// Explicit marked-content scope (when present); distinct scopes must not be guessed into one paragraph.
     scope: Option<usize>,
+    scan_flow: bool,
     /// The layers and graphics state parameters it is drawn in; see [`Paint`].
     paint: Paint,
     /// Right-to-left `/ActualText` already supplies typing order; glyph text still needs bidi
@@ -131,8 +132,8 @@ pub struct TextLine {
     runs: Vec<(String, usize, bool)>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
-    /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
-    hard_break: bool,
+    /// Number of explicit breaks before this run, including empty rows.
+    hard_break: usize,
     /// When `soft_break`: the exact number of separator characters the wrap consumed (0 for a
     /// Chinese/Japanese word split), from `/PCSoft`'s `/N`; 1 when the marker carried none
     /// (#2529). Meaningless otherwise.
@@ -151,6 +152,16 @@ impl TextLine {
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.
     pub fn baseline(&self) -> [f64; 2] {
         [self.origin.x, self.origin.baseline]
+    }
+
+    /// A visible paragraph created by reflowing a line of scanned text.
+    pub fn scan_flow(&self) -> bool {
+        self.scan_flow
+    }
+
+    /// Empty rows between this row and the preceding visible one.
+    pub fn blank_rows_before(&self) -> usize {
+        if self.scan_flow { self.hard_break.saturating_sub(1) } else { 0 }
     }
 
     /// Leading used when a single source run wraps into additional rows.

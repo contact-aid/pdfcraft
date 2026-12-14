@@ -673,7 +673,13 @@ fn page_font_metrics(
     (fonts, metrics)
 }
 
-fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(
+    doc: &Document,
+    page: &pdfcraft_model::Page,
+    block: &TextBlock,
+    style: &BlockStyle,
+    flowing: bool,
+) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -686,8 +692,11 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
-    let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+    let natural = if flowing || block.invisible || block.rows.len() == 1 {
+        let crop = page.crop(doc);
+        // Keep the editor's half-inch inset proportional on small scans.
+        let margin = if flowing || block.invisible { ((crop[2] - crop[0]) * 0.05).min(36.0) } else { 36.0 };
+        (crop[2] - margin - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -1869,9 +1878,50 @@ pub(crate) fn rewrite_styled_block(
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
     }
+    // A hard break in a scan is a new row of the same phrase. OCR gives
+    // individual words unrelated sizes and scales, which must not determine
+    // the next row's pitch or split the rewritten paragraph on reopening.
+    let reflow = first.scan_flow;
+    let scan_rows = block.invisible && draft.contains(row_break);
+    let flowing = (scan_rows || reflow) && style.width.is_none();
+    let mut row_style;
+    let style = if scan_rows {
+        row_style = style.clone();
+        row_style.size.get_or_insert(block.size);
+        row_style.scale.get_or_insert(100.0);
+        row_style.paragraph_spacing.get_or_insert(0.0);
+        &row_style
+    } else if reflow {
+        row_style = style.clone();
+        let size = block.size.max(0.1);
+        let step = block
+            .rows
+            .windows(2)
+            .filter_map(|rows| {
+                let prev = lines.get(*rows[0].first()?)?;
+                let next = lines.get(*rows[1].first()?)?;
+                Some((prev.origin.baseline - next.origin.baseline).abs() / next.hard_break.max(1) as f64)
+            })
+            .reduce(f64::min)
+            .unwrap_or(size * 1.5);
+        row_style.line_spacing.get_or_insert(step / size);
+        row_style.paragraph_spacing.get_or_insert(0.0);
+        &row_style
+    } else {
+        style
+    };
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
-    let sources = draft_sources(block, draft, style)?;
+    let sources = if scan_rows
+        && style.sources.is_empty()
+        && style.ranges.is_empty()
+        && !draft.is_empty()
+        && block.lines.iter().filter_map(|i| lines.get(*i)).all(|l| l.font == first.font && l.color == first.color)
+    {
+        vec![(0..draft.len(), block.lines[0])]
+    } else {
+        draft_sources(block, draft, style)?
+    };
     let styled = apply_range_styles(first, lines, sources, &ranges, style);
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
@@ -1880,7 +1930,7 @@ pub(crate) fn rewrite_styled_block(
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
-    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style, flowing)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -1918,7 +1968,15 @@ pub(crate) fn rewrite_styled_block(
         w
     };
     let mut calibration = calibration_factors(lines, &metrics, style, &overrides, space_of);
-    fit_to_phrase(&mut calibration, lines, phrase_size);
+    if scan_rows {
+        // The OCR text matrix stretches each word independently, even at
+        // 100% Tz. Cancel that stretch in both measurement and drawing.
+        for (index, line) in lines.iter().enumerate() {
+            calibration.insert(index, line.origin.k / across(line).max(1e-6));
+        }
+    } else {
+        fit_to_phrase(&mut calibration, lines, phrase_size);
+    }
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
@@ -2026,7 +2084,13 @@ pub(crate) fn rewrite_styled_block(
     // scope so the neighbour stays out (#2517). A row left in the source stream cannot share
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
-    push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
+    if marked && flowing {
+        let mut properties = Dict::new();
+        properties.set(b"PCScanFlow".to_vec(), Object::Int(1));
+        block_ops.push(Op::new("BDC", vec![Object::name("P"), Object::Dict(properties)]));
+    } else {
+        push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
+    }
     let crop = p.crop(doc);
     let centered = style.scan_pixels.is_none() && is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
@@ -2062,8 +2126,14 @@ pub(crate) fn rewrite_styled_block(
             baseline -= source_leading;
             continue;
         }
-        if !row.is_empty() && row_index > 0 {
+        if row_index > 0 && (flowing || !row.is_empty()) {
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
+        }
+        // Whitespace alone emits no visible line when read back. Keep the
+        // marker pending for the next visible row instead of consuming it.
+        if flowing && row.iter().all(|c| c.0.is_whitespace()) {
+            baseline -= row_step(style, anchor.size, source_leading);
+            continue;
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.

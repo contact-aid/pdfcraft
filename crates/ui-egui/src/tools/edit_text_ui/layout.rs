@@ -134,6 +134,7 @@ pub(super) fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32,
         // The invisible OCR font is stretched to each box. Negative tracking on
         // a different face made adjacent letters collide, even across spaces.
         let scan = block.invisible
+            && !text.contains('\n')
             && ui.fonts(|f| f.definitions().families.contains_key(&FontFamily::Name("semibold".into())))
             && !ed.family_chosen
             && ed.look == ed.look0
@@ -172,7 +173,7 @@ pub(super) fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32,
                 font.family = FontFamily::Name("semibold".into());
                 font.size *= fit;
             }
-            let embedded = !scan && original_face && ed.fonts.contains_key(&line.font);
+            let embedded = !block.invisible && original_face && ed.fonts.contains_key(&line.font);
             if embedded && let Some(name) = ed.fonts.get(&line.font) {
                 font.family = FontFamily::Name(name.clone().into());
             }
@@ -183,17 +184,24 @@ pub(super) fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32,
             } else {
                 0.0
             };
-            job.append(
-                text.get(range).unwrap_or_default(),
-                0.0,
-                egui::TextFormat {
-                    font_id: font,
-                    extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
-                    color: color32(look.color),
-                    italics: look.italic && !embedded,
-                    ..Default::default()
-                },
-            );
+            let run = text.get(range).unwrap_or_default();
+            let format = egui::TextFormat {
+                font_id: font,
+                extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
+                color: color32(look.color),
+                italics: look.italic && !embedded,
+                ..Default::default()
+            };
+            if block.invisible {
+                // Keep one section per OCR run even when adjacent words now have
+                // identical tracking. LayoutJob::append would coalesce them.
+                use egui::text::{ByteIndex, LayoutSection};
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(run);
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range: start..ByteIndex(job.text.len()), format });
+            } else {
+                job.append(run, 0.0, format);
+            }
         }
     } else {
         job.append(
@@ -228,7 +236,7 @@ pub(super) fn editor_galley(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f
     job.halign = egui::Align::LEFT;
     let mut galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let Some((block, lines)) = &ed.source else { return galley };
-    let sources: Vec<_> = block
+    let mut sources: Vec<_> = block
         .rows
         .iter()
         .filter_map(|row| {
@@ -241,6 +249,25 @@ pub(super) fn editor_galley(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f
             Some((first.baseline()[1], rect))
         })
         .collect();
+    // A blank PDF row has no glyphs. Interpolate its baseline so caret
+    // movement and hit testing still use the correct row after reopening.
+    if sources.len() == block.rows.len() && sources.len() > 1 {
+        let mut expanded = Vec::new();
+        for (index, &(y, rect)) in sources.iter().enumerate() {
+            if index > 0
+                && let Some(l) = block.rows[index].first().and_then(|i| lines.get(*i))
+            {
+                let blanks = l.blank_rows_before();
+                let (above, prev) = sources[index - 1];
+                for k in 1..=blanks {
+                    let shift = (above - y) * k as f64 / (blanks + 1) as f64;
+                    expanded.push((above - shift, [prev[0], prev[1] - shift, prev[2], prev[3] - shift]));
+                }
+            }
+            expanded.push((y, rect));
+        }
+        sources = expanded;
+    }
     let Some((first_baseline, first_rect)) = sources.first().copied() else { return galley };
     let leading = if ed.extras.line_spacing > 0.0 {
         ed.extras.line_spacing * ed.look.size

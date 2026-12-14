@@ -279,6 +279,10 @@ impl ScanLine {
                 .saturating_sub(2)
         };
         let band = &dark[top * w..bottom * w];
+        // A solid region has no letter strokes we can use to infer a face.
+        if band.iter().filter(|x| **x).count() * 5 > band.len() * 4 {
+            return None;
+        }
         let density = band.iter().filter(|x| **x).count() as f64 / (w * cap) as f64;
 
         let step = (cap / 3).max(3);

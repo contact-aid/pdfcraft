@@ -478,12 +478,13 @@ pub(super) struct Shown {
     pub(super) visual_order: bool,
     pub(super) decodable: bool,
     pub(super) scope: Option<usize>,
+    pub(super) scan_flow: bool,
     pub(super) paint: Paint,
     pub(super) logical_order: bool,
     pub(super) actual_text: bool,
     /// Set when a `/PCSoft` or `/PCHard` marker was seen since the previous text line.
     pub(super) soft_break: bool,
-    pub(super) hard_break: bool,
+    pub(super) hard_break: usize,
     /// The `/N` a `/PCSoft` marker carried: how many separator characters the wrap consumed (0
     /// for a Chinese/Japanese word split). Meaningless unless `soft_break` is set; 1 for a
     /// `/PCSoft` with no `/N` (a file saved before this was tracked, or by another writer),
@@ -678,6 +679,7 @@ type Invocation = (usize, Vec<u8>, Ts);
 #[derive(Default)]
 struct MarkedContent {
     regions: Vec<Option<usize>>,
+    scan_flow: Vec<bool>,
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
@@ -689,6 +691,13 @@ impl MarkedContent {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
         let region = matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"));
+        let flow = if region {
+            op.name(0) == Some(b"P")
+                && op.operands.get(1).and_then(Object::as_dict).and_then(|d| d.get(b"PCScanFlow")).and_then(Object::as_int) == Some(1)
+        } else {
+            self.scan_flow.last().copied().unwrap_or(false)
+        };
+        self.scan_flow.push(flow);
         self.regions.push(if region { Some(index) } else { self.regions.last().copied().flatten() });
         // A layer named in the resources is told apart by its name, an inline one by where it opens.
         let layer = op.is("BDC") && op.name(0) == Some(b"OC".as_slice());
@@ -709,6 +718,7 @@ impl MarkedContent {
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
+        self.scan_flow.pop();
         self.layers.pop();
         self.edited.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
@@ -756,7 +766,7 @@ struct TextRunState<'a> {
     carry: &'a mut Carry,
     out: &'a mut Vec<Shown>,
     soft_break: bool,
-    hard_break: bool,
+    hard_break: usize,
     soft_gap: usize,
 }
 
@@ -963,6 +973,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         visual_order: m.visual_order,
         decodable,
         scope: marked.regions.last().copied().flatten(),
+        scan_flow: marked.scan_flow.last().copied().unwrap_or(false),
         paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
         logical_order: false,
         actual_text: false,
@@ -1000,7 +1011,7 @@ pub(super) fn interpret(
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
-    let mut hard_break = false;
+    let mut hard_break = 0usize;
     // `/PCSoft`'s `/N` property: how many separator characters the wrap consumed. A `/PCSoft`
     // with no properties dict (a file saved before this was tracked, or by another writer) reads
     // as 1, the single space a rejoin always used before #2529.
@@ -1062,7 +1073,7 @@ pub(super) fn interpret(
             b"BMC" | b"BDC" => {
                 if op.name(0) == Some(b"PCSoft") {
                     soft_break = true;
-                    hard_break = false;
+                    hard_break = 0;
                     soft_gap = op
                         .operands
                         .get(1)
@@ -1077,7 +1088,11 @@ pub(super) fn interpret(
                     carry.text_left =
                         carry.text_left.checked_sub(soft_gap).ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
                 } else if op.name(0) == Some(b"PCHard") {
-                    hard_break = true;
+                    hard_break = hard_break.saturating_add(1);
+                    soft_break = false;
+                }
+                if op.name(0) == Some(b"P") {
+                    hard_break = 0;
                     soft_break = false;
                 }
                 marked.begin(doc, op, i, logical_text, out.len());
@@ -1220,7 +1235,7 @@ pub(super) fn interpret(
                 // belongs to whichever text-showing operator comes next.
                 if out.len() > before {
                     soft_break = false;
-                    hard_break = false;
+                    hard_break = 0;
                     soft_gap = 1;
                 }
             }

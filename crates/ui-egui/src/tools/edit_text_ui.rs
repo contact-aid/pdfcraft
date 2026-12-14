@@ -1051,11 +1051,11 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
     let drag_id = egui::Id::unique(("inline-shift-move", key, page, ed.block));
     let (press, pos, down, shift, origin) =
         ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.press_origin()));
-    let mut bounds = ed.rect;
+    let mut bounds = draft_rect.map_or(ed.rect, |draft| draft.union(ed.rect));
     if let Some((_, edges, _)) = &view.text_background.scanned
         && let Some(width) = edges.last()
     {
-        bounds.max.x = bounds.min.x + ed.rect.width() * width;
+        bounds.max.x = bounds.max.x.max(bounds.min.x + ed.rect.width() * width);
     }
     if press {
         ctx.data_mut(|d| d.remove::<Pos2>(drag_id));
@@ -1130,14 +1130,22 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
             // extent: single rows grow toward the page edge, paragraphs rewrap at their
             // source width, and the visible frame grows/shrinks vertically with their rows.
             // An OCR phrase (several stretched words on one scanned line) also grows rightwards.
-            let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.rows.len() == 1 || block.invisible);
+            let flowing = ed
+                .source
+                .as_ref()
+                .is_some_and(|(b, lines)| b.invisible || b.lines.first().and_then(|i| lines.get(*i)).is_some_and(|l| l.scan_flow()));
+            let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.rows.len() == 1);
             let scanned = view.text_background.scanned.as_ref().filter(|(_, edges, _)| edges.len() == ed.text.chars().count() + 1 && xf.rot == 0);
             let width = if let Some((_, edges, _)) = scanned {
                 edges.last().copied().unwrap_or(1.0) * ed.rect.width()
-            } else if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
+            } else if ed.has_changes() && (flowing || (!ed.multiline && single_run && !ed.text.contains('\n'))) {
                 let job = editor_job(ui, ed, &ed.text, scale, f32::INFINITY);
                 let natural = ui.fonts_mut(|f| f.layout_job(job)).size().x;
-                natural.max(ed.size * 0.4).min((xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width()))
+                // Do not collapse to the old word width on Enter. Leave a
+                // rounding margin so egui does not wrap the last character.
+                let natural = if flowing { (natural.ceil() + 2.0).max(ed.rect.width()) } else { natural };
+                let margin = if flowing { (xf.rect.width() * 0.05).min(36.0 * scale) } else { 36.0 * scale };
+                natural.max(ed.size * 0.4).min((xf.rect.right() - ed.rect.left() - margin).max(ed.rect.width()))
             } else {
                 ed.rect.width().max(1.0)
             };
@@ -1244,7 +1252,11 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
                             ui.painter().set(cover, egui::Shape::rect_filled(remainder, CornerRadius::ZERO, fill));
                         }
                     } else {
-                        ui.painter().set(cover, egui::Shape::rect_filled(ed.rect.expand(1.0).union(output.response.rect), CornerRadius::ZERO, fill));
+                        // Hide only the original scan. A growing editor must
+                        // not blank out unrelated rows underneath the draft.
+                        let source = ed.rect.expand(1.0);
+                        let covered = if flowing { source } else { source.union(output.response.rect) };
+                        ui.painter().set(cover, egui::Shape::rect_filled(covered, CornerRadius::ZERO, fill));
                     }
                 }
                 if let Some((texture, _, band)) = scanned

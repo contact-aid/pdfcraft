@@ -163,6 +163,30 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
     h.hover_at(r.min + egui::vec2(300.0, 400.0) * k);
     h.run_steps(4);
     assert_eq!(opened(&h).as_deref(), Some("Recognize"), "moving the pointer away keeps the word open");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text("Été   matin".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(opened(&h).as_deref(), Some("Été   matin"));
+    for _ in 0..2 {
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    h.event(egui::Event::Text("  ligne  suivante".into()));
+    h.run_steps(3);
+    let expected = "Été   matin\n\n  ligne  suivante";
+    assert_eq!(opened(&h).as_deref(), Some(expected));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(5);
+    assert_eq!(opened(&h), None);
+    let app = h.state();
+    let blocks = app.session.get(app.views[0].id).unwrap().text_blocks(0);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].editor_text, expected);
 }
 
 /// A page of real text, not a picture.

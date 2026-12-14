@@ -44,6 +44,14 @@ pub struct ScanDraft {
 
 impl ScanLine {
     pub fn draft(&self, new: &str) -> Option<ScanDraft> {
+        // Whole-word deletions leave the surviving scan exactly where it
+        // was. Use the word editor instead of closing up the gap in a strip.
+        if new.len() < self.old.len() && new.split_whitespace().count() < self.old.split_whitespace().count() {
+            let mut original = self.old.split_whitespace();
+            if new.split_whitespace().all(|word| original.any(|old| old == word)) {
+                return None;
+            }
+        }
         self.columns(new).or_else(|| self.splice(new))
     }
 

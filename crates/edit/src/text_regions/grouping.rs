@@ -263,6 +263,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
                 && (prev.origin.bt_op == line.origin.bt_op
+                    || (prev.scan_flow && line.scan_flow && prev.scope.is_some())
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
@@ -280,6 +281,21 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let Some(first) = row.first().and_then(|i| lines.get(*i)) else { continue };
         let (Some(rect), Some(frame)) = (row_rect(row, lines), frame_row_rect(row, lines)) else { continue };
         let joins = blocks.last().is_some_and(|block| {
+            // A rewrite marks its own paragraph and puts a break before each
+            // subsequent row. Respect those marks even across an empty row or
+            // a word whose OCR text matrix had a different horizontal scale.
+            if first.scan_flow
+                && first.scope.is_some()
+                && (first.hard_break > 0 || first.soft_break)
+                && let Some(prev) = block.rows.last().and_then(|r| r.first()).and_then(|i| lines.get(*i))
+                && !invisible(first)
+                && !invisible(prev)
+                && same_plane(prev, first)
+                && first.frame_origin().1 < prev.frame_origin().1
+                && (mixed || same_style(prev, first))
+            {
+                return true;
+            }
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
             // after it.
@@ -376,7 +392,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let Some(block) = blocks.last_mut() else { continue };
         let mut row_text = String::new();
         if !block.rows.is_empty() {
-            block.editor_text.push('\n');
+            block.editor_text.extend(std::iter::repeat_n('\n', 1 + first.blank_rows_before()));
         }
         // The run placed before this one in the row, tracked rather than searched for: rows
         // don't share runs, so it is the last one this loop pushed.
@@ -464,7 +480,7 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
 /// geometry looks like an ordinary wrapped body line (`#2529`).
 fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
     let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i))?;
-    if line.hard_break {
+    if line.hard_break > 0 {
         return None;
     }
     if line.soft_break {
