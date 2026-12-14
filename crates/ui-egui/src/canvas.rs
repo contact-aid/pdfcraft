@@ -3339,10 +3339,10 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     // Exclude the previous frame's scrollbar tracks from gesture activation.
     let navigation_rect = if view.viewport_screen.is_positive() { avail.intersect(view.viewport_screen) } else { avail };
     // Wheel zoom works in a visible window without focus, as wheel scrolling does; the other gestures need focus.
-    let zoom_enabled = unobstructed && ui.is_enabled();
-    let navigation_enabled = zoom_enabled && ui.input(|i| i.focused);
+    let hover_enabled = unobstructed && ui.is_enabled();
+    let navigation_enabled = hover_enabled && ui.input(|i| i.focused);
     let present = presentation_click_state(ui, view, navigation_rect, navigation_enabled && app.quick_tool == QuickTool::Select);
-    pinch_zoom(ui, view, zoom_delta, navigation_rect, zoom_enabled);
+    pinch_zoom(ui, view, zoom_delta, navigation_rect, hover_enabled);
     view.viewport_screen = avail;
     let (auto_delta, edge_delta) = auto_scroll_deltas(ui, view, avail, unobstructed, invert_middle);
 
@@ -3362,7 +3362,8 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let (single_paging, edge_turned) = single_page_paging(ui, view, &PagingCx { row: &row, rects: &rects, avail, middle_gesture, unobstructed });
     let now = ui.input(|i| i.time);
     let animates = app.animation_effects.animates(app.motion.reduced);
-    let wheel_enabled = navigation_enabled && unobstructed && !middle_gesture;
+    // The window beneath the pointer receives wheel input even when another app has focus.
+    let wheel_enabled = hover_enabled && unobstructed && !middle_gesture;
     let Wheel { precise_scroll, line_base, coarse_scroll, has_page, paging_owns_vertical } =
         read_wheel(ui, view, avail, single_paging, edge_turned, wheel_enabled, animates);
     let may_glide = !paging_owns_vertical && !middle_gesture && navigation_enabled && unobstructed && animates;
